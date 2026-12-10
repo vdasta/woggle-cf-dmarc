@@ -1,0 +1,25 @@
+name = "cf-dmarc"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+workers_dev = false
+preview_urls = false
+
+[vars]
+# Comma-separated organizational domains whose reports we accept. Subdomains match too.
+ALLOWED_DOMAINS = "example.com"
+# ACCESS_AUD = "your-access-application-audience"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "dmarc-reports"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "RAW"
+bucket_name = "dmarc-reports-raw"
+
+[observability]
+enabled = true
