@@ -86,6 +86,48 @@ export async function markExported(db: D1Database, report: AggregateReport, at: 
     .run();
 }
 
+/** Rebuilds stored reports that still need a PostHog export (oldest first). */
+export async function pendingExports(db: D1Database, since: number, limit = 20): Promise<AggregateReport[]> {
+  const { results: reports } = await db
+    .prepare(
+      `SELECT id, org_name, org_email, report_id, date_begin, date_end, policy_domain, adkim, aspf, p, sp, pct
+       FROM reports WHERE exported_at IS NULL AND received_at >= ? ORDER BY id LIMIT ?`,
+    )
+    .bind(since, limit)
+    .all<Record<string, any>>();
+  const out: AggregateReport[] = [];
+  for (const r of reports) {
+    const { results: recs } = await db
+      .prepare("SELECT * FROM records WHERE report_pk = ? ORDER BY id")
+      .bind(r.id)
+      .all<Record<string, any>>();
+    out.push({
+      orgName: r.org_name,
+      orgEmail: r.org_email ?? undefined,
+      reportId: r.report_id,
+      dateBegin: r.date_begin,
+      dateEnd: r.date_end,
+      policy: { domain: r.policy_domain, adkim: r.adkim ?? undefined, aspf: r.aspf ?? undefined, p: r.p ?? undefined, sp: r.sp ?? undefined, pct: r.pct ?? undefined },
+      records: recs.map((x) => ({
+        sourceIp: x.source_ip,
+        sourceHost: x.source_host ?? undefined,
+        sourceProvider: x.source_provider ?? undefined,
+        count: x.count,
+        disposition: x.disposition,
+        dkim: x.dkim_aligned ? "pass" : "fail",
+        spf: x.spf_aligned ? "pass" : "fail",
+        headerFrom: x.header_from ?? "",
+        envelopeFrom: x.envelope_from ?? undefined,
+        envelopeTo: x.envelope_to ?? undefined,
+        dkimResults: JSON.parse(x.dkim_results ?? "[]"),
+        spfResults: JSON.parse(x.spf_results ?? "[]"),
+        reasons: JSON.parse(x.reasons ?? "[]"),
+      })),
+    });
+  }
+  return out;
+}
+
 export interface SummaryRow {
   policy_domain: string;
   header_from: string | null;

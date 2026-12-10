@@ -11,7 +11,7 @@ What it does with each report email:
 3. Drops reports for domains you don't own (`ALLOWED_DOMAINS`).
 4. Looks up the reverse DNS of each sending IP and labels the provider (Amazon SES, SendGrid, Google, Mailgun and so on).
 5. Stores the report and its records in **D1**, ignoring duplicates.
-6. Optionally sends one **PostHog** event per record (`dmarc_report.record`), so you can chart pass rates next to your other email metrics.
+6. Optionally sends one **PostHog** event per record (`dmarc_report.record`), so you can chart pass rates next to your other email metrics. Failed exports are retried every 30 minutes by a cron trigger. Event ids are deterministic, so nothing is counted twice.
 7. Optionally serves a JSON summary at `GET /summary?days=30` behind a bearer token.
 
 It never rejects mail, because a rejection would bounce back to the reporting provider.

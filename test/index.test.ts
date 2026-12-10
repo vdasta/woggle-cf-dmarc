@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { handleFetch, processEmail } from "../src/index";
+import { handleFetch, processEmail, retryExports } from "../src/index";
 import { summarize } from "../src/store";
 import type { Env } from "../src/types";
 import { createTestD1, createTestR2 } from "./d1";
@@ -93,6 +93,26 @@ describe("processEmail", () => {
     const third = await processEmail(googleMail(), env, deps);
     expect(third.duplicates).toBe(1);
     expect(posthog).toHaveLength(1);
+  });
+
+  it("re-exports pending reports on the scheduled retry with the same event ids", async () => {
+    const { env, deps, posthog, control } = setup();
+    control.posthogDown = false;
+    // Capture the ids a successful first export would have used.
+    const ok = setup();
+    await processEmail(googleMail(), ok.env, ok.deps);
+    const expectedIds = ok.posthog[0].batch.map((e: any) => e.uuid);
+
+    control.posthogDown = true;
+    await processEmail(googleMail(), env, deps);
+    expect(await retryExports(env, deps)).toEqual({ exported: 0, failed: 1 });
+
+    control.posthogDown = false;
+    expect(await retryExports(env, deps)).toEqual({ exported: 1, failed: 0 });
+    expect(posthog).toHaveLength(1);
+    expect(posthog[0].batch.map((e: any) => e.uuid)).toEqual(expectedIds);
+    expect(posthog[0].batch[0].properties).toMatchObject({ source_provider: "Amazon SES", message_count: 42, dmarc_pass: true });
+    expect(await retryExports(env, deps)).toEqual({ exported: 0, failed: 0 });
   });
 
   it("stores nothing when saving the records fails, so a redelivery can store the full report", async () => {

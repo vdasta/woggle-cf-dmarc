@@ -2,7 +2,7 @@ import { extractReports } from "./extract";
 import { isAllowedDomain, parseAggregateReport, parseAllowedDomains } from "./parse";
 import { sendToPostHog } from "./posthog";
 import { providerForHost, resolveHosts } from "./sources";
-import { markExported, saveReport, summarize } from "./store";
+import { markExported, pendingExports, saveReport, summarize } from "./store";
 import type { AggregateReport, Env } from "./types";
 
 export interface ProcessResult {
@@ -95,6 +95,30 @@ export async function processEmail(raw: ArrayBuffer, env: Env, deps: Deps = {}):
   return result;
 }
 
+/**
+ * Re-sends reports whose PostHog export failed. Reporters rarely redeliver, so this
+ * runs on a cron. Event uuids are deterministic, so PostHog drops anything it already has.
+ */
+export async function retryExports(env: Env, deps: Deps = {}): Promise<{ exported: number; failed: number }> {
+  if (!env.POSTHOG_API_KEY) return { exported: 0, failed: 0 };
+  const now = (deps.now ?? (() => new Date()))();
+  const nowSec = Math.floor(now.getTime() / 1000);
+  let exported = 0;
+  let failed = 0;
+  for (const report of await pendingExports(env.DB, nowSec - 14 * 86400)) {
+    try {
+      await sendToPostHog(report, { host: env.POSTHOG_HOST || "https://us.i.posthog.com", apiKey: env.POSTHOG_API_KEY, fetch: deps.fetch });
+      await markExported(env.DB, report, nowSec);
+      exported++;
+    } catch (err) {
+      failed++;
+      console.warn(JSON.stringify({ event: "dmarc_export_retry_failed", reportId: report.reportId, error: (err as Error).message }));
+      break; // PostHog is likely still down; try again on the next run.
+    }
+  }
+  return { exported, failed };
+}
+
 function timingSafeEqual(a: string, b: string): boolean {
   const enc = new TextEncoder();
   const x = enc.encode(a);
@@ -127,4 +151,8 @@ export default {
     // Never reject: a rejection bounces back to the reporting provider.
   },
   fetch: handleFetch,
+  async scheduled(_event: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
+    const result = await retryExports(env);
+    if (result.exported || result.failed) console.log(JSON.stringify({ event: "dmarc_export_retry", ...result }));
+  },
 } satisfies ExportedHandler<Env>;
