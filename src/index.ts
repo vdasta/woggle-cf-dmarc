@@ -1,3 +1,5 @@
+import { domainCoverage, individualReport, reportList } from "./report-pages";
+import { dashboard } from "./dashboard";
 import { extractReports } from "./extract";
 import { isAllowedDomain, parseAggregateReport, parseAllowedDomains } from "./parse";
 import { providerForHost, resolveHosts } from "./sources";
@@ -82,14 +84,29 @@ export async function processEmail(raw: ArrayBuffer, env: Env, deps: Deps = {}):
 
 export async function handleFetch(request: Request, env: Env, ctx: Pick<ExecutionContext, "access">): Promise<Response> {
   const url = new URL(request.url);
-  if (request.method === "GET" && url.pathname === "/summary" && env.ACCESS_AUD) {
-    if (ctx.access?.aud !== env.ACCESS_AUD) {
-      return new Response("Access required", { status: 403 });
-    }
-    const days = Math.min(Math.max(Number(url.searchParams.get("days") ?? 30) || 30, 1), 366);
-    return Response.json({ days, rows: await summarize(env.DB, days) }, { headers: { "Cache-Control": "private, no-store" } });
+  const detail = /^\/reports\/(\d+)(\/original)?$/.exec(url.pathname);
+  if (request.method !== "GET" || !env.ACCESS_AUD || (!detail && !["/", "/summary", "/reports"].includes(url.pathname))) {
+    return new Response("not found", { status: 404 });
   }
-  return new Response("not found", { status: 404 });
+  if (ctx.access?.aud !== env.ACCESS_AUD) return new Response("Access required", { status: 403 });
+  const headers = { "Cache-Control": "private, no-store" };
+  let body: string | Response;
+  if (detail) {
+    body = await individualReport(env, url, Number(detail[1]), Boolean(detail[2]));
+  } else if (url.pathname === "/reports") {
+    body = await reportList(env.DB, url);
+  } else {
+    const days = Math.min(Math.max(Number(url.searchParams.get("days") ?? 30) || 30, 1), 366);
+    const rows = await summarize(env.DB, days);
+    if (url.pathname === "/summary") return Response.json({ days, rows }, { headers });
+    body = dashboard(rows, days, await domainCoverage(env));
+  }
+  if (body instanceof Response) return body;
+  return new Response(body, { headers: {
+    ...headers,
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+  } });
 }
 
 export default {

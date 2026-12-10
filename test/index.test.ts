@@ -87,7 +87,7 @@ describe("processEmail", () => {
   });
 
   it("skips reports for domains outside ALLOWED_DOMAINS", async () => {
-    const { env, deps } = setup({ ALLOWED_DOMAINS: "woggle.test" });
+    const { env, deps } = setup({ ALLOWED_DOMAINS: "outside.test" });
     const res = await processEmail(googleMail(), env, deps);
     expect(res.stored).toEqual([]);
     expect(res.skipped[0]).toMatch(/not in ALLOWED_DOMAINS/);
@@ -111,6 +111,44 @@ describe("GET /summary", () => {
     expect((await handleFetch(request, env, context("other"))).status).toBe(403);
     const ok = await handleFetch(request, env, context("summary-app"));
     expect(await ok.json()).toEqual({ days: 7, rows: [] });
+  });
+
+  it("protects the dashboard and renders report labels as plain text", async () => {
+    const { env } = setup();
+    const root = new Request("https://example.com/");
+    expect((await handleFetch(root, env, {})).status).toBe(403);
+    const report = parseAggregateReport(fixture("google.xml"));
+    report.dateEnd = Math.floor(Date.now() / 1000);
+    report.records[0].sourceProvider = "<provider>";
+    await saveReport(env.DB, report, "raw/test.eml", report.dateEnd);
+    const page = await handleFetch(root, env, context("summary-app"));
+    expect(page.headers.get("content-type")).toContain("text/html");
+    const html = await page.text();
+    expect(html).toContain("&lt;provider&gt;");
+    expect(html).toContain("93.3%");
+  });
+
+  it("shows waiting domains and links received reports to their evidence and archived email", async () => {
+    const { env, deps } = setup({ EXPECTED_POLICY_DOMAINS: "mail.example.com,news.example.com" });
+    const mail = googleMail();
+    await processEmail(mail, env, deps);
+    const get = (path: string) => handleFetch(new Request("https://example.com" + path), env, context("summary-app"));
+    const home = await (await get("/")).text();
+    expect(home).toContain("news.example.com");
+    expect(home).toContain("Awaiting first report");
+    expect(home).toContain("/reports?domain=mail.example.com");
+    expect(await (await get("/reports?domain=mail.example.com")).text()).toContain('href="/reports/1"');
+    const detail = await (await get("/reports/1")).text();
+    for (const evidence of ["54.240.1.10", "smtp-out.amazonses.com", "abc123", "softfail", "quarantine", "looks forwarded"]) {
+      expect(detail).toContain(evidence);
+    }
+    const original = await get("/reports/1/original");
+    expect(original.headers.get("Content-Disposition")).toContain("attachment");
+    expect(new Uint8Array(await original.arrayBuffer())).toEqual(new Uint8Array(mail));
+    for (const path of ["/reports", "/reports/1", "/reports/1/original"]) {
+      expect((await handleFetch(new Request("https://example.com" + path), env, {})).status).toBe(403);
+    }
+    expect((await get("/reports/2/original")).status).toBe(404);
   });
 
   it("is disabled without an Access audience", async () => {

@@ -51,6 +51,10 @@ export function createTestR2() {
   const objects = new Map<string, ArrayBuffer>();
   return {
     objects,
+    get: async (key: string) => {
+      const data = objects.get(key);
+      return data ? { body: new Response(data).body } : null;
+    },
     put: async (key: string, value: ArrayBuffer) => {
       objects.set(key, value);
       return {};
