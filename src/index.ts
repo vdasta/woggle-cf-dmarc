@@ -2,7 +2,7 @@ import { extractReports } from "./extract";
 import { isAllowedDomain, parseAggregateReport, parseAllowedDomains } from "./parse";
 import { sendToPostHog } from "./posthog";
 import { providerForHost, resolveHosts } from "./sources";
-import { saveReport, summarize } from "./store";
+import { markExported, saveReport, summarize } from "./store";
 import type { AggregateReport, Env } from "./types";
 
 export interface ProcessResult {
@@ -66,24 +66,27 @@ export async function processEmail(raw: ArrayBuffer, env: Env, deps: Deps = {}):
     }
     if (env.RESOLVE_SOURCES !== "false") await enrichSources(report, deps.fetch);
 
-    const isNew = await saveReport(env.DB, report, rawKey, Math.floor(now.getTime() / 1000));
-    if (!isNew) {
+    const saved = await saveReport(env.DB, report, rawKey, Math.floor(now.getTime() / 1000));
+    if (saved.isNew) {
+      result.stored.push({
+        policyDomain: report.policy.domain,
+        reportId: report.reportId,
+        reporter: report.orgName,
+        records: report.records.length,
+      });
+    } else {
       result.duplicates++;
-      continue;
     }
-    result.stored.push({
-      policyDomain: report.policy.domain,
-      reportId: report.reportId,
-      reporter: report.orgName,
-      records: report.records.length,
-    });
-    if (env.POSTHOG_API_KEY) {
+    // Export new reports, and retry ones whose earlier export failed. Event uuids are
+    // deterministic, so PostHog drops any event it already has.
+    if (env.POSTHOG_API_KEY && !saved.exported) {
       try {
         await sendToPostHog(report, {
           host: env.POSTHOG_HOST || "https://us.i.posthog.com",
           apiKey: env.POSTHOG_API_KEY,
           fetch: deps.fetch,
         });
+        await markExported(env.DB, report, Math.floor(now.getTime() / 1000));
       } catch (err) {
         result.errors.push(`PostHog export failed for ${report.reportId}: ${(err as Error).message}`);
       }

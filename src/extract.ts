@@ -1,8 +1,21 @@
 import PostalMime from "postal-mime";
 import { gunzipSync, unzipSync } from "fflate";
 
-/** Hard cap on decompressed report size, to defend against compression bombs. */
+/** Hard cap on decompressed XML per email (shared by all its attachments), to defend against compression bombs. */
 export const MAX_XML_BYTES = 20 * 1024 * 1024;
+
+/** Tracks how many decompressed bytes one email may still produce. */
+export class ByteBudget {
+  constructor(public remaining = MAX_XML_BYTES) {}
+  /** Throws when `bytes` would exceed what's left. */
+  check(bytes: number, what: string): void {
+    if (bytes > this.remaining) throw new Error(`${what}: decompressed size exceeds the ${MAX_XML_BYTES} byte limit`);
+  }
+  take(bytes: number, what: string): void {
+    this.check(bytes, what);
+    this.remaining -= bytes;
+  }
+}
 
 export interface ExtractedReport {
   filename: string;
@@ -36,21 +49,25 @@ function gzipDeclaredSize(b: Uint8Array): number {
 }
 
 /** Turns one attachment (gzip, zip or plain XML) into zero or more XML documents. */
-export function decodeAttachment(filename: string, content: ArrayBuffer | Uint8Array | string): ExtractedReport[] {
+export function decodeAttachment(
+  filename: string,
+  content: ArrayBuffer | Uint8Array | string,
+  budget: ByteBudget = new ByteBudget(),
+): ExtractedReport[] {
   const bytes = toBytes(content);
   if (isGzip(bytes)) {
-    if (gzipDeclaredSize(bytes) > MAX_XML_BYTES) throw new Error(`${filename}: gzip too large`);
+    // Check the declared size before inflating, then the real size after.
+    budget.check(gzipDeclaredSize(bytes), filename);
     const out = gunzipSync(bytes);
-    if (out.length > MAX_XML_BYTES) throw new Error(`${filename}: gzip too large`);
+    budget.take(out.length, filename);
     return looksLikeXml(out) ? [{ filename, xml: decoder.decode(out) }] : [];
   }
   if (isZip(bytes)) {
-    let total = 0;
     const files = unzipSync(bytes, {
       filter: (f) => {
-        total += f.originalSize;
-        if (total > MAX_XML_BYTES) throw new Error(`${filename}: zip too large`);
-        return /\.xml$/i.test(f.name) || !f.name.includes(".");
+        const wanted = /\.xml$/i.test(f.name) || !f.name.includes(".");
+        if (wanted) budget.take(f.originalSize, `${filename}/${f.name}`);
+        return wanted;
       },
     });
     return Object.entries(files)
@@ -58,7 +75,7 @@ export function decodeAttachment(filename: string, content: ArrayBuffer | Uint8A
       .map(([name, data]) => ({ filename: `${filename}/${name}`, xml: decoder.decode(data) }));
   }
   if (looksLikeXml(bytes)) {
-    if (bytes.length > MAX_XML_BYTES) throw new Error(`${filename}: xml too large`);
+    budget.take(bytes.length, filename);
     return [{ filename, xml: decoder.decode(bytes) }];
   }
   return [];
@@ -72,13 +89,14 @@ export async function extractReports(raw: ArrayBuffer | Uint8Array | string): Pr
 }> {
   const email = await PostalMime.parse(raw);
   const reports: ExtractedReport[] = [];
+  const budget = new ByteBudget();
   for (const att of email.attachments) {
-    reports.push(...decodeAttachment(att.filename ?? "attachment", att.content));
+    reports.push(...decodeAttachment(att.filename ?? "attachment", att.content, budget));
   }
   // A few reporters inline the XML as the message body instead of attaching it.
   if (reports.length === 0 && email.text && email.text.includes("<feedback")) {
     const start = email.text.indexOf("<");
-    reports.push(...decodeAttachment("body.xml", email.text.slice(start)));
+    reports.push(...decodeAttachment("body.xml", email.text.slice(start), budget));
   }
   return { subject: email.subject, from: email.from?.address, reports };
 }

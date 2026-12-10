@@ -7,12 +7,14 @@ import { fixture, gz, mimeWithAttachment } from "./helpers";
 
 function setup(overrides: Partial<Env> = {}) {
   const posthog: any[] = [];
+  const control = { posthogDown: false };
   const fetchMock = (async (url: string, init?: RequestInit) => {
     if (url.startsWith("https://cloudflare-dns.com/")) {
       const data = url.includes("10.1.240.54") ? "a10-1.smtp-out.amazonses.com." : undefined;
       return Response.json(data ? { Answer: [{ type: 12, data }] } : {});
     }
     if (url.endsWith("/batch/")) {
+      if (control.posthogDown) return new Response("unavailable", { status: 503 });
       posthog.push(JSON.parse(String(init?.body)));
       return new Response("ok");
     }
@@ -28,7 +30,7 @@ function setup(overrides: Partial<Env> = {}) {
     ...overrides,
   };
   const deps = { fetch: fetchMock, now: () => new Date("2026-12-10T12:00:00Z"), id: () => "msg-1" };
-  return { env, deps, posthog };
+  return { env, deps, posthog, control };
 }
 
 const googleMail = () => mimeWithAttachment("r.xml.gz", "application/gzip", gz(fixture("google.xml")));
@@ -70,6 +72,51 @@ describe("processEmail", () => {
     expect(again.stored).toEqual([]);
     expect(again.duplicates).toBe(1);
     expect(posthog).toHaveLength(1);
+  });
+
+  it("retries a failed PostHog export on the next delivery, with stable event ids", async () => {
+    const { env, deps, posthog, control } = setup();
+    control.posthogDown = true;
+    const first = await processEmail(googleMail(), env, deps);
+    expect(first.stored).toHaveLength(1);
+    expect(first.errors[0]).toMatch(/PostHog export failed/);
+
+    control.posthogDown = false;
+    const second = await processEmail(googleMail(), env, deps);
+    expect(second.duplicates).toBe(1);
+    expect(second.errors).toEqual([]);
+    expect(posthog).toHaveLength(1);
+    const ids = posthog[0].batch.map((e: any) => e.uuid);
+    expect(new Set(ids).size).toBe(2);
+    expect(ids[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+
+    const third = await processEmail(googleMail(), env, deps);
+    expect(third.duplicates).toBe(1);
+    expect(posthog).toHaveLength(1);
+  });
+
+  it("stores nothing when saving the records fails, so a redelivery can store the full report", async () => {
+    const { env, deps } = setup({ POSTHOG_API_KEY: undefined });
+    const realDb = env.DB;
+    let fail = true;
+    env.DB = new Proxy(realDb, {
+      get(target, prop) {
+        if (prop === "batch" && fail) {
+          return async (stmts: D1PreparedStatement[]) => {
+            fail = false;
+            return target.batch([...stmts, target.prepare("INSERT INTO no_such_table VALUES (1)")]);
+          };
+        }
+        return (target as any)[prop];
+      },
+    });
+    await expect(processEmail(googleMail(), env, deps)).rejects.toThrow();
+    expect(await summarize(realDb, 30_000)).toEqual([]);
+
+    const retry = await processEmail(googleMail(), env, deps);
+    expect(retry.stored).toHaveLength(1);
+    const rows = await summarize(realDb, 30_000);
+    expect(rows.reduce((n, r) => n + r.messages, 0)).toBe(45);
   });
 
   it("skips reports for domains outside ALLOWED_DOMAINS", async () => {

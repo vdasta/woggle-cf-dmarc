@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { gzipSync } from "fflate";
-import { decodeAttachment, extractReports, MAX_XML_BYTES } from "../src/extract";
+import { ByteBudget, decodeAttachment, extractReports, MAX_XML_BYTES } from "../src/extract";
 import { fixture, gz, mimeWithAttachment, zip } from "./helpers";
 
 const xml = fixture("google.xml");
@@ -33,6 +33,13 @@ describe("extractReports", () => {
 describe("decodeAttachment", () => {
   it("refuses gzip that would inflate past the cap", () => {
     const big = gzipSync(new Uint8Array(MAX_XML_BYTES + 1));
-    expect(() => decodeAttachment("bomb.gz", big)).toThrow(/too large/);
+    expect(() => decodeAttachment("bomb.gz", big)).toThrow(/exceeds/);
+  });
+
+  it("shares one budget across all attachments of an email", () => {
+    const budget = new ByteBudget(xml.length * 2 + 10);
+    decodeAttachment("a.gz", gz(xml), budget);
+    decodeAttachment("b.gz", gz(xml), budget);
+    expect(() => decodeAttachment("c.gz", gz(xml), budget)).toThrow(/exceeds/);
   });
 });

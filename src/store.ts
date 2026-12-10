@@ -1,65 +1,89 @@
 import type { AggregateReport } from "./types";
 import { dmarcPass } from "./parse";
 
-/**
- * Saves a report and its records. Returns false when the same report
- * (reporter + report id + policy domain) was already stored.
- */
-export async function saveReport(db: D1Database, report: AggregateReport, rawKey: string, receivedAt: number): Promise<boolean> {
-  const inserted = await db
-    .prepare(
-      `INSERT INTO reports (org_name, org_email, report_id, date_begin, date_end, policy_domain, adkim, aspf, p, sp, pct, raw_key, received_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (org_name, report_id, policy_domain) DO NOTHING
-       RETURNING id`,
-    )
-    .bind(
-      report.orgName,
-      report.orgEmail ?? null,
-      report.reportId,
-      report.dateBegin,
-      report.dateEnd,
-      report.policy.domain,
-      report.policy.adkim ?? null,
-      report.policy.aspf ?? null,
-      report.policy.p ?? null,
-      report.policy.sp ?? null,
-      report.policy.pct ?? null,
-      rawKey,
-      receivedAt,
-    )
-    .first<{ id: number }>();
-  if (!inserted) return false;
+export interface SaveResult {
+  /** False when the same report (reporter + report id + policy domain) was already stored. */
+  isNew: boolean;
+  /** True when the stored report was already exported to PostHog. */
+  exported: boolean;
+}
 
-  const stmt = db.prepare(
-    `INSERT INTO records (report_pk, source_ip, source_host, source_provider, count, disposition, dkim_aligned, spf_aligned, dmarc_pass,
-       header_from, envelope_from, envelope_to, dkim_results, spf_results, reasons)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
-  const rows = report.records.map((r) =>
-    stmt.bind(
-      inserted.id,
-      r.sourceIp,
-      r.sourceHost ?? null,
-      r.sourceProvider ?? null,
-      r.count,
-      r.disposition,
-      r.dkim === "pass" ? 1 : 0,
-      r.spf === "pass" ? 1 : 0,
-      dmarcPass(r) ? 1 : 0,
-      r.headerFrom || null,
-      r.envelopeFrom ?? null,
-      r.envelopeTo ?? null,
-      JSON.stringify(r.dkimResults),
-      JSON.stringify(r.spfResults),
-      JSON.stringify(r.reasons),
-    ),
-  );
-  // D1 batches run as a single transaction; chunk to stay under statement limits.
-  for (let i = 0; i < rows.length; i += 50) {
-    await db.batch(rows.slice(i, i + 50));
+const REPORT_KEY = "org_name = ? AND report_id = ? AND policy_domain = ?";
+
+/**
+ * Saves a report and all of its records in one D1 batch (a single transaction),
+ * so a failure never leaves a report header without its records.
+ */
+export async function saveReport(db: D1Database, report: AggregateReport, rawKey: string, receivedAt: number): Promise<SaveResult> {
+  const key = [report.orgName, report.reportId, report.policy.domain];
+  const existing = await db
+    .prepare(`SELECT exported_at FROM reports WHERE ${REPORT_KEY}`)
+    .bind(...key)
+    .first<{ exported_at: number | null }>();
+  if (existing) return { isNew: false, exported: existing.exported_at !== null };
+
+  const records = report.records.map((r) => ({
+    source_ip: r.sourceIp,
+    source_host: r.sourceHost ?? null,
+    source_provider: r.sourceProvider ?? null,
+    count: r.count,
+    disposition: r.disposition,
+    dkim_aligned: r.dkim === "pass" ? 1 : 0,
+    spf_aligned: r.spf === "pass" ? 1 : 0,
+    dmarc_pass: dmarcPass(r) ? 1 : 0,
+    header_from: r.headerFrom || null,
+    envelope_from: r.envelopeFrom ?? null,
+    envelope_to: r.envelopeTo ?? null,
+    dkim_results: JSON.stringify(r.dkimResults),
+    spf_results: JSON.stringify(r.spfResults),
+    reasons: JSON.stringify(r.reasons),
+  }));
+  const cols = Object.keys(records[0] ?? { source_ip: null });
+
+  try {
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO reports (org_name, org_email, report_id, date_begin, date_end, policy_domain, adkim, aspf, p, sp, pct, raw_key, received_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          report.orgName,
+          report.orgEmail ?? null,
+          report.reportId,
+          report.dateBegin,
+          report.dateEnd,
+          report.policy.domain,
+          report.policy.adkim ?? null,
+          report.policy.aspf ?? null,
+          report.policy.p ?? null,
+          report.policy.sp ?? null,
+          report.policy.pct ?? null,
+          rawKey,
+          receivedAt,
+        ),
+      // All records go in as one JSON parameter: one statement however large the report.
+      db
+        .prepare(
+          `INSERT INTO records (report_pk, ${cols.join(", ")})
+           SELECT (SELECT id FROM reports WHERE ${REPORT_KEY}), ${cols.map((c) => `json_extract(value, '$.${c}')`).join(", ")}
+           FROM json_each(?)`,
+        )
+        .bind(...key, JSON.stringify(records)),
+    ]);
+  } catch (err) {
+    // Another delivery of the same report won the race.
+    if (/UNIQUE constraint failed/i.test(String((err as Error).message))) return { isNew: false, exported: true };
+    throw err;
   }
-  return true;
+  return { isNew: true, exported: false };
+}
+
+export async function markExported(db: D1Database, report: AggregateReport, at: number): Promise<void> {
+  await db
+    .prepare(`UPDATE reports SET exported_at = ? WHERE ${REPORT_KEY}`)
+    .bind(at, report.orgName, report.reportId, report.policy.domain)
+    .run();
 }
 
 export interface SummaryRow {
