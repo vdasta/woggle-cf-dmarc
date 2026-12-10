@@ -1,8 +1,7 @@
 import { extractReports } from "./extract";
 import { isAllowedDomain, parseAggregateReport, parseAllowedDomains } from "./parse";
-import { sendToPostHog } from "./posthog";
 import { providerForHost, resolveHosts } from "./sources";
-import { markExported, pendingExports, saveReport, summarize } from "./store";
+import { saveReport, summarize } from "./store";
 import type { AggregateReport, Env } from "./types";
 
 export interface ProcessResult {
@@ -67,7 +66,7 @@ export async function processEmail(raw: ArrayBuffer, env: Env, deps: Deps = {}):
     if (env.RESOLVE_SOURCES !== "false") await enrichSources(report, deps.fetch);
 
     const saved = await saveReport(env.DB, report, rawKey, Math.floor(now.getTime() / 1000));
-    if (saved.isNew) {
+    if (saved) {
       result.stored.push({
         policyDomain: report.policy.domain,
         reportId: report.reportId,
@@ -77,67 +76,18 @@ export async function processEmail(raw: ArrayBuffer, env: Env, deps: Deps = {}):
     } else {
       result.duplicates++;
     }
-    // Export new reports, and retry ones whose earlier export failed. Event uuids are
-    // deterministic, so PostHog drops any event it already has.
-    if (env.POSTHOG_API_KEY && !saved.exported) {
-      try {
-        await sendToPostHog(report, {
-          host: env.POSTHOG_HOST || "https://us.i.posthog.com",
-          apiKey: env.POSTHOG_API_KEY,
-          fetch: deps.fetch,
-        });
-        await markExported(env.DB, report, Math.floor(now.getTime() / 1000));
-      } catch (err) {
-        result.errors.push(`PostHog export failed for ${report.reportId}: ${(err as Error).message}`);
-      }
-    }
   }
   return result;
 }
 
-/**
- * Re-sends reports whose PostHog export failed. Reporters rarely redeliver, so this
- * runs on a cron. Event uuids are deterministic, so PostHog drops anything it already has.
- */
-export async function retryExports(env: Env, deps: Deps = {}): Promise<{ exported: number; failed: number }> {
-  if (!env.POSTHOG_API_KEY) return { exported: 0, failed: 0 };
-  const now = (deps.now ?? (() => new Date()))();
-  const nowSec = Math.floor(now.getTime() / 1000);
-  let exported = 0;
-  let failed = 0;
-  for (const report of await pendingExports(env.DB, nowSec - 14 * 86400)) {
-    try {
-      await sendToPostHog(report, { host: env.POSTHOG_HOST || "https://us.i.posthog.com", apiKey: env.POSTHOG_API_KEY, fetch: deps.fetch });
-      await markExported(env.DB, report, nowSec);
-      exported++;
-    } catch (err) {
-      failed++;
-      console.warn(JSON.stringify({ event: "dmarc_export_retry_failed", reportId: report.reportId, error: (err as Error).message }));
-      break; // PostHog is likely still down; try again on the next run.
-    }
-  }
-  return { exported, failed };
-}
-
-function timingSafeEqual(a: string, b: string): boolean {
-  const enc = new TextEncoder();
-  const x = enc.encode(a);
-  const y = enc.encode(b);
-  if (x.length !== y.length) return false;
-  let diff = 0;
-  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
-  return diff === 0;
-}
-
-export async function handleFetch(request: Request, env: Env): Promise<Response> {
+export async function handleFetch(request: Request, env: Env, ctx: Pick<ExecutionContext, "access">): Promise<Response> {
   const url = new URL(request.url);
-  if (request.method === "GET" && url.pathname === "/summary" && env.SUMMARY_TOKEN) {
-    const auth = request.headers.get("authorization") ?? "";
-    if (!timingSafeEqual(auth, `Bearer ${env.SUMMARY_TOKEN}`)) {
-      return new Response("unauthorized", { status: 401 });
+  if (request.method === "GET" && url.pathname === "/summary" && env.ACCESS_AUD) {
+    if (ctx.access?.aud !== env.ACCESS_AUD) {
+      return new Response("Access required", { status: 403 });
     }
     const days = Math.min(Math.max(Number(url.searchParams.get("days") ?? 30) || 30, 1), 366);
-    return Response.json({ days, rows: await summarize(env.DB, days) });
+    return Response.json({ days, rows: await summarize(env.DB, days) }, { headers: { "Cache-Control": "private, no-store" } });
   }
   return new Response("not found", { status: 404 });
 }
@@ -151,8 +101,4 @@ export default {
     // Never reject: a rejection bounces back to the reporting provider.
   },
   fetch: handleFetch,
-  async scheduled(_event: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
-    const result = await retryExports(env);
-    if (result.exported || result.failed) console.log(JSON.stringify({ event: "dmarc_export_retry", ...result }));
-  },
 } satisfies ExportedHandler<Env>;

@@ -3,11 +3,8 @@ export interface Env {
   RAW: R2Bucket;
   /** Comma-separated domains whose reports are accepted. Subdomains of each match too. */
   ALLOWED_DOMAINS: string;
-  POSTHOG_HOST?: string;
-  /** PostHog project API key (phc_...). When unset, PostHog export is skipped. */
-  POSTHOG_API_KEY?: string;
-  /** Bearer token for GET /summary. When unset, the endpoint is disabled. */
-  SUMMARY_TOKEN?: string;
+  /** Cloudflare Access application audience for the optional summary. */
+  ACCESS_AUD?: string;
   /** Optional address to forward every incoming report email to (must be a verified Email Routing destination). */
   FORWARD_TO?: string;
   /** Set to "false" to skip reverse-DNS lookups of source IPs. */

@@ -14,8 +14,6 @@ CREATE TABLE reports (
   pct INTEGER,
   raw_key TEXT,
   received_at INTEGER NOT NULL,
-  -- Set once the report's records were sent to PostHog; NULL means not exported (yet).
-  exported_at INTEGER,
   UNIQUE (org_name, report_id, policy_domain)
 );
 

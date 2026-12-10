@@ -11,8 +11,7 @@ What it does with each report email:
 3. Drops reports for domains you don't own (`ALLOWED_DOMAINS`).
 4. Looks up the reverse DNS of each sending IP and labels the provider (Amazon SES, SendGrid, Google, Mailgun and so on).
 5. Stores the report and its records in **D1**, ignoring duplicates.
-6. Optionally sends one **PostHog** event per record (`dmarc_report.record`), so you can chart pass rates next to your other email metrics. Failed exports are retried every 30 minutes by a cron trigger. Event ids are deterministic, so nothing is counted twice.
-7. Optionally serves a JSON summary at `GET /summary?days=30` behind a bearer token.
+6. Serves a JSON summary to users authenticated by your Cloudflare Access application.
 
 It never rejects mail, because a rejection would bounce back to the reporting provider.
 
@@ -30,14 +29,7 @@ npm run db:migrate
 Edit `wrangler.toml`:
 
 - `ALLOWED_DOMAINS`: your organizational domains, comma separated (for example `example.com`). Subdomains match automatically.
-- `POSTHOG_HOST`: `https://us.i.posthog.com` or `https://eu.i.posthog.com`.
-
-Optional secrets:
-
-```sh
-npx wrangler secret put POSTHOG_API_KEY   # project API key (phc_...); export is skipped when unset
-npx wrangler secret put SUMMARY_TOKEN     # enables GET /summary
-```
+- To enable the summary, create a self-hosted Access application for a dedicated hostname, attach your allow policy, and set `ACCESS_AUD` to its application audience tag. Add the hostname as a Worker custom domain. Keep the account-specific Wrangler configuration outside version control.
 
 Other optional vars: `FORWARD_TO` (forward every report email to a verified destination address as well) and `RESOLVE_SOURCES = "false"` (skip reverse DNS lookups).
 
@@ -80,9 +72,7 @@ npx wrangler d1 execute dmarc-reports --remote --command "
   GROUP BY 1, 2 ORDER BY 1, 3 DESC"
 ```
 
-Or `curl -H "Authorization: Bearer $SUMMARY_TOKEN" https://<worker>.workers.dev/summary?days=30`.
-
-In PostHog, each event carries `message_count`, so sum that property rather than counting events. For example, a trend of `dmarc_report.record` with *sum of message_count*, broken down by `policy_domain` and filtered on `dmarc_pass = false`, shows failing mail per subdomain.
+Open `https://<protected-host>/summary?days=30` and sign in through Cloudflare Access.
 
 ## Limits
 

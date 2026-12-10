@@ -11,6 +11,11 @@ export function createTestD1(): D1Database {
   class Stmt {
     constructor(private sql: string, private params: unknown[] = []) {}
     bind(...params: unknown[]) {
+      for (const value of params) {
+        if (typeof value === "string" && Buffer.byteLength(value) > 2_000_000) {
+          throw new Error("D1 bound string exceeds 2 MB");
+        }
+      }
       return new Stmt(this.sql, params);
     }
     async first<T>() {
