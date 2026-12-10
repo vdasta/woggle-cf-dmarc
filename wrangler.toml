@@ -1,0 +1,25 @@
+name = "cf-dmarc"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+# Comma-separated organizational domains whose reports we accept. Subdomains match too.
+ALLOWED_DOMAINS = "example.com"
+POSTHOG_HOST = "https://us.i.posthog.com"
+# Set POSTHOG_API_KEY (project API key, phc_...) and SUMMARY_TOKEN as secrets:
+#   npx wrangler secret put POSTHOG_API_KEY
+#   npx wrangler secret put SUMMARY_TOKEN
+
+[[d1_databases]]
+binding = "DB"
+database_name = "dmarc-reports"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "RAW"
+bucket_name = "dmarc-reports-raw"
+
+[observability]
+enabled = true
