@@ -1,3 +1,4 @@
+import { hasAccess } from "./access";
 import { domainCoverage, individualReport, reportList } from "./report-pages";
 import { dashboard } from "./dashboard";
 import { extractReports } from "./extract";
@@ -88,7 +89,7 @@ export async function handleFetch(request: Request, env: Env, ctx: Pick<Executio
   if (request.method !== "GET" || !env.ACCESS_AUD || (!detail && !["/", "/summary", "/reports"].includes(url.pathname))) {
     return new Response("not found", { status: 404 });
   }
-  if (ctx.access?.aud !== env.ACCESS_AUD) return new Response("Access required", { status: 403 });
+  if (!(await hasAccess(request, env, ctx))) return new Response("Access required", { status: 403 });
   const headers = { "Cache-Control": "private, no-store" };
   let body: string | Response;
   if (detail) {

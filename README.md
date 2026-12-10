@@ -30,7 +30,7 @@ Edit `wrangler.toml`:
 
 - `ALLOWED_DOMAINS`: your organizational domains, comma separated (for example `example.com`). Subdomains match automatically.
 - `EXPECTED_POLICY_DOMAINS` optionally lists the exact policy domains to track, including those awaiting a first report. Coverage counts all stored reports and shows the last receipt in UTC. Observed domains also appear.
-- To enable the summary, create a self-hosted Access application for a dedicated hostname, attach your allow policy, and set `ACCESS_AUD` to its application audience tag. Add the hostname as a Worker custom domain. Keep the account-specific Wrangler configuration outside version control.
+- To enable the summary, create a self-hosted Access application for a dedicated hostname, attach your allow policy, and set `ACCESS_AUD` to its application audience tag. Set `ACCESS_ISSUER` to the HTTPS origin of your Access team so the Worker can validate signed assertions from the hostname policy. Add the hostname as a Worker custom domain. Keep the account-specific Wrangler configuration outside version control.
 
 Other optional vars: `FORWARD_TO` (forward every report email to a verified destination address as well) and `RESOLVE_SOURCES = "false"` (skip reverse DNS lookups).
 

@@ -5,6 +5,7 @@ export interface Env {
   ALLOWED_DOMAINS: string;
   /** Cloudflare Access application audience for the optional summary. */
   ACCESS_AUD?: string;
+  ACCESS_ISSUER?: string;
   EXPECTED_POLICY_DOMAINS?: string;
   /** Optional address to forward every incoming report email to (must be a verified Email Routing destination). */
   FORWARD_TO?: string;

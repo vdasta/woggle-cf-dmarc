@@ -10,6 +10,7 @@ preview_urls = false
 # Comma-separated organizational domains whose reports we accept. Subdomains match too.
 ALLOWED_DOMAINS = "example.com"
 # EXPECTED_POLICY_DOMAINS = "example.com,mail.example.com"
+# ACCESS_ISSUER = "https://your-team.cloudflareaccess.com"
 # ACCESS_AUD = "your-access-application-audience"
 
 [[d1_databases]]
